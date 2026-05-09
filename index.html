@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>Leave Timer</title>
+  <style>
+    :root {
+      --bg:           #0f172a;
+      --surface:      #1e293b;
+      --border:       #334155;
+      --primary:      #3b82f6;
+      --primary-h:    #2563eb;
+      --danger:       #ef4444;
+      --danger-h:     #dc2626;
+      --text:         #f1f5f9;
+      --muted:        #94a3b8;
+      --green:        #22c55e;
+      --red:          #f87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 16px 32px;
+    }
+
+    h1 {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 20px 0 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      width: 100%;
+      max-width: 440px;
+      margin-bottom: 12px;
+    }
+
+    /* -- Countdown -- */
+    .countdown-card { text-align: center; }
+
+    #countdown {
+      font-size: clamp(64px, 20vw, 88px);
+      font-weight: 800;
+      letter-spacing: -4px;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      transition: color 0.4s;
+    }
+
+    #countdown.running  { color: var(--green); }
+    #countdown.late     { color: var(--red); }
+
+    #status {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+
+    /* -- Form -- */
+    .field { margin-bottom: 16px; }
+    .field:last-child { margin-bottom: 0; }
+
+    .field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      margin-bottom: 7px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 12px 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      font-size: 16px;
+      outline: none;
+      transition: border-color 0.2s;
+      -webkit-appearance: none;
+    }
+
+    .field input:focus  { border-color: var(--primary); }
+    .field input:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    #leaveTime {
+      font-size: 26px;
+      font-weight: 700;
+      text-align: center;
+      cursor: pointer;
+      padding: 14px;
+    }
+
+    /* -- Button -- */
+    #btn {
+      width: 100%;
+      max-width: 440px;
+      padding: 17px;
+      border: none;
+      border-radius: 12px;
+      font-size: 17px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: 0.02em;
+      transition: background 0.15s, transform 0.1s;
+      color: #fff;
+      background: var(--primary);
+      margin-bottom: 10px;
+    }
+    #btn:active { transform: scale(0.98); }
+    #btn.stop   { background: var(--danger); }
+    #btn.stop:hover { background: var(--danger-h); }
+    #btn:not(.stop):hover { background: var(--primary-h); }
+
+    #notice {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+      max-width: 440px;
+      line-height: 1.6;
+    }
+    #notice.ok { color: #4ade80; }
+    #notice.warn { color: var(--red); }
+  </style>
+</head>
+<body>
+
+<h1>Leave Timer</h1>
+
+<div class="card countdown-card">
+  <div id="countdown">--:--</div>
+  <div id="status">Set a time and press Start</div>
+</div>
+
+<div class="card">
+  <div class="field">
+    <label for="leaveTime">Departure time</label>
+    <input type="time" id="leaveTime" />
+  </div>
+  <div class="field">
+    <label for="cadence">Remind every (minutes)</label>
+    <input type="number" id="cadence" value="5" min="1" max="120" />
+  </div>
+  <div class="field">
+    <label for="eventLabel">Event label <span style="font-weight:400;text-transform:none;letter-spacing:0">(optional)</span></label>
+    <input type="text" id="eventLabel" placeholder="leave" maxlength="80" />
+  </div>
+</div>
+
+<button id="btn" onclick="toggle()">Start</button>
+<p id="notice">Keep this tab open and your screen on for reliable announcements.</p>
+
+<script>
+  // ── State ──────────────────────────────────────────────────────────────────
+  let leaveTimeMs = 0, cadenceMs = 0, label = 'leave';
+  let isRunning = false, isLate = false, nextAnnouncementMs = 0;
+  let tickId = null, wakeLock = null;
+
+  // ── Default time: 1 hour from now ─────────────────────────────────────────
+  (function () {
+    const d = new Date();
+    d.setHours(d.getHours() + 1, 0, 0, 0);
+    document.getElementById('leaveTime').value =
+      `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  })();
+
+  // ── TTS check ─────────────────────────────────────────────────────────────
+  if (!('speechSynthesis' in window)) {
+    setNotice('Your browser does not support text-to-speech. Use Chrome or Edge.', 'warn');
+  }
+
+  // Chrome bug: speechSynthesis pauses after ~15 s when tab is backgrounded
+  setInterval(() => {
+    if (isRunning && window.speechSynthesis && window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+  }, 5000);
+
+  // Re-acquire wake lock when the tab becomes visible again
+  document.addEventListener('visibilitychange', async () => {
+    if (isRunning && document.visibilityState === 'visible' && !wakeLock) {
+      await acquireWakeLock();
+    }
+  });
+
+  // ── Toggle ─────────────────────────────────────────────────────────────────
+  function toggle() {
+    if (isRunning) stop(); else start();
+  }
+
+  // ── Start ──────────────────────────────────────────────────────────────────
+  function start() {
+    const timeVal = document.getElementById('leaveTime').value;
+    if (!timeVal) { alert('Please set a departure time.'); return; }
+
+    const [h, m] = timeVal.split(':').map(Number);
+    const target = new Date();
+    target.setHours(h, m, 0, 0);
+    if (target.getTime() <= Date.now()) target.setDate(target.getDate() + 1);
+
+    leaveTimeMs  = target.getTime();
+    cadenceMs    = Math.max(1, parseInt(document.getElementById('cadence').value) || 5) * 60000;
+    label        = document.getElementById('eventLabel').value.trim() || 'leave';
+    isRunning    = true;
+    isLate       = false;
+    nextAnnouncementMs = Date.now() + 3000; // announce ~3 s after pressing Start
+
+    setInputsDisabled(true);
+    const btn = document.getElementById('btn');
+    btn.textContent = 'Stop';
+    btn.className   = 'stop';
+
+    acquireWakeLock();
+    tickId = setInterval(tick, 1000);
+    tick(); // paint immediately
+  }
+
+  // ── Stop ───────────────────────────────────────────────────────────────────
+  function stop() {
+    isRunning = false;
+    clearInterval(tickId); tickId = null;
+    window.speechSynthesis && window.speechSynthesis.cancel();
+    releaseWakeLock();
+
+    setInputsDisabled(false);
+    const btn = document.getElementById('btn');
+    btn.textContent = 'Start';
+    btn.className   = '';
+
+    const cd = document.getElementById('countdown');
+    cd.textContent = '--:--';
+    cd.className   = '';
+    document.getElementById('status').textContent = 'Set a time and press Start';
+    setNotice('Keep this tab open and your screen on for reliable announcements.', '');
+  }
+
+  // ── Tick (runs every second) ───────────────────────────────────────────────
+  function tick() {
+    if (!isRunning) return;
+
+    const now       = Date.now();
+    const remaining = leaveTimeMs - now;
+
+    // Departure moment
+    if (remaining <= 0 && !isLate) {
+      isLate = true;
+      speak(`Time to ${label}!`);
+      nextAnnouncementMs = now + 60000;
+    }
+
+    // Scheduled reminder
+    if (now >= nextAnnouncementMs) {
+      if (!isLate) {
+        const mins = Math.max(1, Math.round(remaining / 60000));
+        speak(`${plural(mins)} until you need to ${label}.`);
+        nextAnnouncementMs = now + cadenceMs;
+      } else {
+        const lateMins = Math.max(1, Math.round((now - leaveTimeMs) / 60000));
+        speak(`You're ${plural(lateMins)} late.`);
+        nextAnnouncementMs = now + 60000;
+      }
+    }
+
+    paintUI(remaining, nextAnnouncementMs - now);
+  }
+
+  // ── UI paint ───────────────────────────────────────────────────────────────
+  function paintUI(remainingMs, nextMs) {
+    const cd  = document.getElementById('countdown');
+    const st  = document.getElementById('status');
+
+    if (isLate) {
+      const abs = Math.abs(remainingMs);
+      cd.textContent = `+${fmt(abs)}`;
+      cd.className   = 'late';
+      st.textContent = `You're late! Next announcement in ${fmtSecs(Math.max(0, nextMs))}`;
+    } else {
+      cd.textContent = fmt(remainingMs);
+      cd.className   = 'running';
+      st.textContent = `Next reminder in ${fmtSecs(Math.max(0, nextMs))}`;
+    }
+  }
+
+  function fmt(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2,'0')}`;
+  }
+
+  function fmtSecs(ms) {
+    const s = Math.floor(ms / 1000);
+    return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+  }
+
+  function plural(n) { return n === 1 ? '1 minute' : `${n} minutes`; }
+
+  // ── Speech ─────────────────────────────────────────────────────────────────
+  function speak(text) {
+    if (!window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.92;
+    window.speechSynthesis.speak(u);
+  }
+
+  // ── Screen Wake Lock ───────────────────────────────────────────────────────
+  async function acquireWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      setNotice('Screen wake lock active — screen stays on while timer runs.', 'ok');
+      wakeLock.addEventListener('release', () => {
+        wakeLock = null;
+        if (isRunning) setNotice('Wake lock released. Keep screen on manually.', 'warn');
+      });
+    } catch {
+      setNotice('Could not lock screen. Keep your screen on manually.', 'warn');
+    }
+  }
+
+  function releaseWakeLock() {
+    if (wakeLock) { wakeLock.release(); wakeLock = null; }
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+  function setInputsDisabled(disabled) {
+    ['leaveTime','cadence','eventLabel'].forEach(id =>
+      document.getElementById(id).disabled = disabled
+    );
+  }
+
+  function setNotice(msg, cls) {
+    const el = document.getElementById('notice');
+    el.textContent = msg;
+    el.className   = cls;
+  }
+</script>
+</body>
+</html>
